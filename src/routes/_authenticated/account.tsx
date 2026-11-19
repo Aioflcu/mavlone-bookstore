@@ -52,10 +52,24 @@ function AccountPage() {
   const { orders, profile } = Route.useLoaderData();
   const [name, setName] = useState(profile?.display_name ?? "");
   const [saving, setSaving] = useState(false);
+  const [currentEmail, setCurrentEmail] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [savingCredentials, setSavingCredentials] = useState(false);
 
   useEffect(() => {
     setName(profile?.display_name ?? "");
   }, [profile?.display_name]);
+
+  useEffect(() => {
+    let active = true;
+    void supabase.auth.getUser().then(({ data, error }) => {
+      if (active && !error) setCurrentEmail(data.user?.email ?? "");
+    });
+    return () => { active = false; };
+  }, []);
 
   const paidOrders = orders.filter((o) => o.status === "paid");
   const libraryItems = paidOrders.flatMap((o) =>
@@ -83,6 +97,63 @@ function AccountPage() {
       toast.error(err instanceof Error ? err.message : "Could not save");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function updateCredentials(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const emailChanged = newEmail.trim().toLowerCase() !== currentEmail.toLowerCase();
+    const passwordChanged = newPassword.length > 0;
+
+    if (!emailChanged && !passwordChanged) {
+      toast.error("Enter a new email address or password to update");
+      return;
+    }
+    if (passwordChanged && newPassword !== confirmPassword) {
+      toast.error("The new passwords do not match");
+      return;
+    }
+
+    setSavingCredentials(true);
+    try {
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError) throw userError;
+      if (!userData.user?.email) {
+        throw new Error("This account has no email/password login. Sign in with its provider or contact support to change credentials.");
+      }
+
+      // Verify the existing password before allowing a sensitive account change.
+      const { data: verified, error: verifyError } = await supabase.auth.signInWithPassword({
+        email: userData.user.email,
+        password: currentPassword,
+      });
+      if (verifyError) throw new Error("Current password is incorrect. Please check it and try again.");
+      if (verified.user.id !== userData.user.id) {
+        throw new Error("Could not verify the current account. Please sign in again.");
+      }
+
+      const attributes: { email?: string; password?: string } = {};
+      if (emailChanged) attributes.email = newEmail.trim();
+      if (passwordChanged) attributes.password = newPassword;
+
+      const { error } = await supabase.auth.updateUser(attributes, {
+        ...(emailChanged ? { emailRedirectTo: `${window.location.origin}/auth/callback` } : {}),
+      });
+      if (error) throw error;
+
+      if (emailChanged) {
+        toast.success("Email change requested. Confirm the email using the link Supabase sent before it takes effect.");
+        setNewEmail("");
+      } else {
+        toast.success("Password updated");
+      }
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update account credentials");
+    } finally {
+      setSavingCredentials(false);
     }
   }
 
@@ -195,18 +266,53 @@ function AccountPage() {
       )}
 
       {tab === "profile" && (
-        <div className="mt-8 max-w-md rounded-xl border border-border bg-card p-5">
-          <Label htmlFor="display_name">Display name</Label>
-          <Input
-            id="display_name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="mt-1"
-            placeholder="Your name"
-          />
-          <Button className="mt-4" onClick={saveProfile} disabled={saving}>
-            {saving ? "Saving…" : "Save changes"}
-          </Button>
+        <div className="mt-8 grid max-w-2xl gap-6">
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-lg font-semibold">Profile</h2>
+            <Label htmlFor="display_name" className="mt-4 block">Display name</Label>
+            <Input
+              id="display_name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1"
+              placeholder="Your name"
+            />
+            <Button className="mt-4" onClick={saveProfile} disabled={saving}>
+              {saving ? "Saving…" : "Save changes"}
+            </Button>
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-lg font-semibold">Email and password</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Verify your current password before changing account credentials. Supabase will email a confirmation link when you change your email address.
+            </p>
+            <form onSubmit={updateCredentials} className="mt-4 space-y-4">
+              <div>
+                <Label htmlFor="current_email">Current email</Label>
+                <Input id="current_email" type="email" value={currentEmail} readOnly className="mt-1" />
+              </div>
+              <div>
+                <Label htmlFor="current_password">Current password</Label>
+                <Input id="current_password" type="password" autoComplete="current-password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="mt-1" />
+              </div>
+              <div>
+                <Label htmlFor="new_email">New email (optional)</Label>
+                <Input id="new_email" type="email" autoComplete="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="mt-1" placeholder="new@example.com" />
+              </div>
+              <div>
+                <Label htmlFor="new_password">New password (optional)</Label>
+                <Input id="new_password" type="password" autoComplete="new-password" minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="mt-1" />
+              </div>
+              <div>
+                <Label htmlFor="confirm_password">Confirm new password</Label>
+                <Input id="confirm_password" type="password" autoComplete="new-password" minLength={8} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="mt-1" />
+              </div>
+              <Button type="submit" disabled={savingCredentials}>
+                {savingCredentials ? "Verifying and saving…" : "Update email or password"}
+              </Button>
+            </form>
+          </section>
         </div>
       )}
     </div>
